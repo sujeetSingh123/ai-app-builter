@@ -1,0 +1,64 @@
+{
+  "name": "Inventory Tracker",
+  "description": "Track products, the suppliers they come from, and stock moving in and out.",
+  "tables": [
+    {
+      "name": "suppliers",
+      "label": "Suppliers",
+      "fields": [
+        {"name": "name", "label": "Name", "type": "text", "required": true},
+        {"name": "contact_name", "label": "Contact Name", "type": "text", "required": false},
+        {"name": "email", "label": "Email", "type": "text", "required": false},
+        {"name": "phone", "label": "Phone", "type": "text", "required": false},
+        {"name": "address", "label": "Address", "type": "longtext", "required": false}
+      ]
+    },
+    {
+      "name": "products",
+      "label": "Products",
+      "fields": [
+        {"name": "name", "label": "Name", "type": "text", "required": true},
+        {"name": "sku", "label": "SKU", "type": "text", "required": true},
+        {"name": "category", "label": "Category", "type": "choice", "required": false,
+         "options": ["Hardware", "Electronics", "Office Supplies", "Furniture", "Other"]},
+        {"name": "supplier_id", "label": "Supplier", "type": "reference", "required": false, "ref": "suppliers"},
+        {"name": "unit_price", "label": "Unit Price", "type": "decimal", "required": false},
+        {"name": "quantity", "label": "Quantity on Hand", "type": "integer", "required": true},
+        {"name": "active", "label": "Active", "type": "boolean", "required": false},
+        {"name": "notes", "label": "Notes", "type": "longtext", "required": false}
+      ]
+    },
+    {
+      "name": "stock_movements",
+      "label": "Stock Movements",
+      "fields": [
+        {"name": "product_id", "label": "Product", "type": "reference", "required": true, "ref": "products"},
+        {"name": "movement_type", "label": "Type", "type": "choice", "required": true,
+         "options": ["Received", "Shipped", "Adjustment"]},
+        {"name": "quantity", "label": "Quantity", "type": "integer", "required": true},
+        {"name": "movement_date", "label": "Date", "type": "date", "required": true},
+        {"name": "note", "label": "Note", "type": "text", "required": false}
+      ]
+    }
+  ],
+  "screens": [
+    {"id": "suppliers_list", "type": "list", "table": "suppliers", "title": "Suppliers",
+     "columns": ["name", "contact_name", "email", "phone"]},
+    {"id": "suppliers_detail", "type": "detail", "table": "suppliers", "title": "Supplier",
+     "fields": ["name", "contact_name", "email", "phone", "address"]},
+    {"id": "suppliers_form", "type": "form", "table": "suppliers", "title": "Supplier",
+     "fields": ["name", "contact_name", "email", "phone", "address"]},
+    {"id": "products_list", "type": "list", "table": "products", "title": "Products",
+     "columns": ["name", "sku", "category", "supplier_id", "quantity", "unit_price"]},
+    {"id": "products_detail", "type": "detail", "table": "products", "title": "Product",
+     "fields": ["name", "sku", "category", "supplier_id", "unit_price", "quantity", "active", "notes"]},
+    {"id": "products_form", "type": "form", "table": "products", "title": "Product",
+     "fields": ["name", "sku", "category", "supplier_id", "unit_price", "quantity", "active", "notes"]},
+    {"id": "stock_movements_list", "type": "list", "table": "stock_movements", "title": "Stock Movements",
+     "columns": ["movement_date", "product_id", "movement_type", "quantity"]},
+    {"id": "stock_movements_detail", "type": "detail", "table": "stock_movements", "title": "Stock Movement",
+     "fields": ["product_id", "movement_type", "quantity", "movement_date", "note"]},
+    {"id": "stock_movements_form", "type": "form", "table": "stock_movements", "title": "Stock Movement",
+     "fields": ["product_id", "movement_type", "quantity", "movement_date", "note"]}
+  ]
+}

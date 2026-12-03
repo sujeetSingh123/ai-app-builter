@@ -1,0 +1,11 @@
+# Shared image recipe for every Python service. Build with
+#   docker build -f services/Dockerfile.python --build-arg SERVICE=auth .
+FROM python:3.12-slim
+ARG SERVICE
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1
+COPY services/${SERVICE}/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY common ./common
+COPY services/${SERVICE} ./
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

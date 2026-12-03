@@ -1,0 +1,136 @@
+# Weeks 9-10 deployment: every service in its own container, talking over
+# HTTP on a private Docker network. Only the web gateway is published.
+# k8s/ has the Kubernetes version with replicas.
+
+x-python-service: &python-service
+  restart: unless-stopped
+  environment: &common-env
+    JWT_SECRET: ${JWT_SECRET}
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+    REDIS_URL: redis://redis:6379/0
+    # Both spec-store nodes; common/spec_client.py finds the current main.
+    SPEC_STORE_URLS: http://spec-store-1:8000,http://spec-store-2:8000
+    ORCHESTRATOR_URL: http://orchestrator:8000
+    QUERY_EXECUTOR_URL: http://query-executor:8000
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: appbuilder
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD}
+      EXECUTOR_DB_PASSWORD: ${EXECUTOR_DB_PASSWORD}
+      REPLICATION_DB_PASSWORD: ${REPLICATION_DB_PASSWORD}
+    # wal_keep_size: keep enough WAL that a replica that was down for a while
+    # can catch up by streaming instead of being cloned again.
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "wal_keep_size=256MB"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+      - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d appbuilder"]
+      interval: 3s
+      retries: 20
+
+  # Backup server: a read-only standby that streams every change from the
+  # primary (built-in replication). Promoted by hand in the failure demo.
+  postgres-replica:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    entrypoint: ["/replica.sh"]
+    environment:
+      PRIMARY_HOST: postgres
+      REPLICATION_DB_PASSWORD: ${REPLICATION_DB_PASSWORD}
+    volumes:
+      - pgreplica:/var/lib/postgresql/data
+      - ./db/replica.sh:/replica.sh:ro
+      - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d appbuilder"]
+      interval: 3s
+      retries: 40
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # appendfsync always: a task, lock or fencing counter is on disk before
+    # Redis answers, so a Redis crash loses nothing it acknowledged.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
+    volumes:
+      - redisdata:/data
+
+  auth:
+    <<: *python-service
+    build: { context: ., dockerfile: services/Dockerfile.python, args: { SERVICE: auth } }
+    environment:
+      <<: *common-env
+      AUTH_DATABASE_URL: postgresql://auth_svc:${AUTH_DB_PASSWORD}@postgres:5432,postgres-replica:5432/appbuilder?target_session_attrs=read-write&connect_timeout=3&tcp_user_timeout=3000&keepalives_idle=5&keepalives_interval=2&keepalives_count=2
+    depends_on: { postgres: { condition: service_healthy } }
+
+  # Spec store main + backup. Each node has its own SQLite file; a lease in
+  # Redis decides which one is main (services/spec_store/main.py).
+  spec-store-1: &spec-store
+    <<: *python-service
+    build: { context: ., dockerfile: services/Dockerfile.python, args: { SERVICE: spec_store } }
+    environment: &spec-store-env
+      <<: *common-env
+      SPEC_DB_PATH: /data/specs.db
+      SPEC_STORE_ID: spec-store-1
+      SPEC_STORE_NODES: spec-store-1=http://spec-store-1:8000,spec-store-2=http://spec-store-2:8000
+    volumes:
+      - specdata:/data        # the volume the single spec store used before
+    depends_on: [redis]
+
+  spec-store-2:
+    <<: *spec-store
+    environment:
+      <<: *spec-store-env
+      SPEC_STORE_ID: spec-store-2
+    volumes:
+      - specdata2:/data
+
+  orchestrator:
+    <<: *python-service
+    build: { context: ., dockerfile: services/Dockerfile.python, args: { SERVICE: orchestrator } }
+    depends_on: [redis, spec-store-1, spec-store-2, query-executor]
+
+  query-executor:
+    <<: *python-service
+    build: { context: ., dockerfile: services/Dockerfile.python, args: { SERVICE: query_executor } }
+    environment:
+      <<: *common-env
+      EXECUTOR_DATABASE_URL: postgresql://executor_svc:${EXECUTOR_DB_PASSWORD}@postgres:5432,postgres-replica:5432/appbuilder?target_session_attrs=read-write&connect_timeout=3&tcp_user_timeout=3000&keepalives_idle=5&keepalives_interval=2&keepalives_count=2
+    depends_on: { postgres: { condition: service_healthy }, spec-store-1: { condition: service_started }, spec-store-2: { condition: service_started } }
+
+  worker:
+    <<: *python-service
+    build: { context: ., dockerfile: services/Dockerfile.python, args: { SERVICE: worker } }
+    command: ["python", "main.py"]
+    environment:
+      <<: *common-env
+      LLM_MODE: ${LLM_MODE:-replay}
+      LLM_MODEL: ${LLM_MODEL:-claude-opus-5-5}
+      LLM_FIXTURES_DIR: /app/fixtures/llm
+      LLM_REPLAY_DELAY: ${LLM_REPLAY_DELAY:-0}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./fixtures:/app/fixtures
+    depends_on: [redis, spec-store-1, spec-store-2, orchestrator]
+
+  web:
+    build: { context: ., dockerfile: web/Dockerfile }
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on: [auth, orchestrator, query-executor]
+
+volumes:
+  pgdata:
+  pgreplica:
+  redisdata:
+  specdata:
+  specdata2:
