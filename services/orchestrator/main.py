@@ -58,7 +58,7 @@ def call(method: str, url: str, client: httpx.Client = http, **kwargs) -> Any:
     try:
         resp = client.request(method, url, **kwargs)
     except httpx.HTTPError as exc:
-        raise HTTPException(503, "service unavailable: %s" % exc)
+        raise HTTPException(503, f"service unavailable: {exc}")
     if resp.status_code >= 400:
         try:
             detail = resp.json().get("detail", resp.text)
@@ -73,7 +73,7 @@ def spec_store(method: str, path: str, **kwargs) -> Any:
 
 
 def owned_app(app_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
-    meta = spec_store("GET", "/apps/%s" % app_id)
+    meta = spec_store("GET", f"/apps/{app_id}")
     if meta["owner_id"] != user["id"]:
         raise HTTPException(404, "no such app")  # do not reveal that it exists
     return meta
@@ -81,7 +81,7 @@ def owned_app(app_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
 
 def latest_spec(app_id: str) -> Optional[Dict[str, Any]]:
     try:
-        return spec_store("GET", "/apps/%s/versions/latest" % app_id)["spec"]
+        return spec_store("GET", f"/apps/{app_id}/versions/latest")["spec"]
     except HTTPException as exc:
         if exc.status_code == 404:
             return None
@@ -96,8 +96,8 @@ def enqueue(app_id: str, kind: str, payload: Dict[str, Any]) -> str:
         "created_at": str(time.time()), "label": task_label(kind, payload),
     }
     pipe = r.pipeline()
-    pipe.hset("task:%s" % task_id, mapping=task)
-    pipe.rpush("app:%s:tasks" % app_id, task_id)
+    pipe.hset(f"task:{task_id}", mapping=task)
+    pipe.rpush(f"app:{app_id}:tasks", task_id)
     pipe.xadd(STREAM, {"task_id": task_id})
     pipe.execute()
     log.info("app %s: queued %s task %s", app_id, kind, task_id)
@@ -108,15 +108,15 @@ def task_label(kind: str, payload: Dict[str, Any]) -> str:
     if kind == "tables":
         return "Design the tables"
     if kind == "screens":
-        return "Design screens for %s" % payload["table"]
-    return "Apply change: %s" % payload.get("prompt", "")[:60]
+        return f"Design screens for {payload['table']}"
+    return f"Apply change: {payload.get('prompt', '')[:60]}"
 
 
 def app_tasks(app_id: str) -> List[Dict[str, Any]]:
-    ids = r.lrange("app:%s:tasks" % app_id, 0, -1)
+    ids = r.lrange(f"app:{app_id}:tasks", 0, -1)
     pipe = r.pipeline()
     for tid in ids:
-        pipe.hgetall("task:%s" % tid)
+        pipe.hgetall(f"task:{tid}")
     out = []
     for t in pipe.execute():
         if t:
@@ -127,20 +127,20 @@ def app_tasks(app_id: str) -> List[Dict[str, Any]]:
 
 def finish_build(app_id: str) -> None:
     """All tasks for this build are done: decide between "review" and "live"."""
-    meta = spec_store("GET", "/apps/%s" % app_id)
+    meta = spec_store("GET", f"/apps/{app_id}")
     if meta["status"] != "building":
         return  # an earlier task already failed this build
     latest = meta["latest_version"]
     approved = meta["approved_version"]
     if approved:
-        old = spec_store("GET", "/apps/%s/versions/%d" % (app_id, approved))["spec"]
-        new = spec_store("GET", "/apps/%s/versions/%d" % (app_id, latest))["spec"]
+        old = spec_store("GET", f"/apps/{app_id}/versions/{approved}")["spec"]
+        new = spec_store("GET", f"/apps/{app_id}/versions/{latest}")["spec"]
         if old["tables"] == new["tables"]:
             # Only screens changed; the database already matches.
-            spec_store("PATCH", "/apps/%s" % app_id,
+            spec_store("PATCH", f"/apps/{app_id}",
                        json={"status": "live", "approved_version": latest, "error": None})
             return
-    spec_store("PATCH", "/apps/%s" % app_id, json={"status": "review", "error": None})
+    spec_store("PATCH", f"/apps/{app_id}", json={"status": "review", "error": None})
 
 
 @app.on_event("startup")
@@ -200,11 +200,11 @@ def import_app(body: ImportBody, user=Depends(current_user)):
     meta = spec_store("POST", "/apps", json={
         "owner_id": user["id"], "name": body.spec["name"], "prompt": "(imported)", "status": "review",
     })
-    spec_store("POST", "/apps/%s/versions" % meta["id"], json={
-        "spec": body.spec, "base_version": 0, "author": "user:%s" % user["username"],
+    spec_store("POST", f"/apps/{meta['id']}/versions", json={
+        "spec": body.spec, "base_version": 0, "author": f"user:{user['username']}",
         "message": "imported hand-written spec",
     })
-    return spec_store("GET", "/apps/%s" % meta["id"])
+    return spec_store("GET", f"/apps/{meta['id']}")
 
 
 @app.get("/apps")
@@ -221,21 +221,21 @@ def get_app(app_id: str, user=Depends(current_user)):
 @app.get("/apps/{app_id}/versions")
 def list_versions(app_id: str, user=Depends(current_user)):
     owned_app(app_id, user)
-    return spec_store("GET", "/apps/%s/versions" % app_id)
+    return spec_store("GET", f"/apps/{app_id}/versions")
 
 
 @app.get("/apps/{app_id}/versions/{version}")
 def get_version(app_id: str, version: int, user=Depends(current_user)):
     owned_app(app_id, user)
-    return spec_store("GET", "/apps/%s/versions/%d" % (app_id, version))
+    return spec_store("GET", f"/apps/{app_id}/versions/{version}")
 
 
 @app.post("/apps/{app_id}/approve")
 def approve(app_id: str, user=Depends(current_user)):
     meta = owned_app(app_id, user)
     if meta["status"] != "review":
-        raise HTTPException(409, "app is %s, not waiting for review" % meta["status"])
-    version = spec_store("GET", "/apps/%s/versions/latest" % app_id)
+        raise HTTPException(409, f"app is {meta['status']}, not waiting for review")
+    version = spec_store("GET", f"/apps/{app_id}/versions/latest")
     try:
         validate_spec(version["spec"], require_screens=True)
     except SpecError as exc:
@@ -243,7 +243,7 @@ def approve(app_id: str, user=Depends(current_user)):
     call("POST", QUERY_EXECUTOR_URL + "/internal/provision",
          json={"app_id": app_id, "spec": version["spec"]})
     log.info("app %s: version %d approved and provisioned", app_id, version["version"])
-    return spec_store("PATCH", "/apps/%s" % app_id,
+    return spec_store("PATCH", f"/apps/{app_id}",
                       json={"status": "live", "approved_version": version["version"], "error": None})
 
 
@@ -255,7 +255,7 @@ def request_change(app_id: str, body: Prompt, user=Depends(current_user)):
     if meta["latest_version"] == 0:
         raise HTTPException(409, "app has no spec to change yet")
     prompt = clean_prompt(body.prompt)
-    spec_store("PATCH", "/apps/%s" % app_id, json={"status": "building", "error": None})
+    spec_store("PATCH", f"/apps/{app_id}", json={"status": "building", "error": None})
     task_id = enqueue(app_id, "modify", {"prompt": prompt})
     return {"task_id": task_id}
 
@@ -269,31 +269,31 @@ class TaskResult(BaseModel):
 
 @app.post("/internal/tasks/{task_id}/done", dependencies=[Depends(require_internal)])
 def task_done(task_id: str, body: TaskResult):
-    task = r.hgetall("task:%s" % task_id)
+    task = r.hgetall(f"task:{task_id}")
     if not task:
         raise HTTPException(404, "no such task")
     # A task can be reported twice if a worker dies after reporting but
     # before acknowledging the stream entry. Only the first report counts.
-    if not r.set("task:%s:reported" % task_id, "1", nx=True):
+    if not r.set(f"task:{task_id}:reported", "1", nx=True):
         return {"duplicate": True}
 
     app_id, kind = task["app_id"], task["kind"]
-    r.hset("task:%s" % task_id, mapping={"status": "done" if body.ok else "failed", "error": body.error})
+    r.hset(f"task:{task_id}", mapping={"status": "done" if body.ok else "failed", "error": body.error})
 
     if not body.ok:
         log.warning("app %s: %s task %s failed: %s", app_id, kind, task_id, body.error)
-        spec_store("PATCH", "/apps/%s" % app_id,
-                   json={"status": "failed", "error": "%s: %s" % (task["label"], body.error)})
+        spec_store("PATCH", f"/apps/{app_id}",
+                   json={"status": "failed", "error": f"{task['label']}: {body.error}"})
         return {"ok": True}
 
     if kind == "tables":
         spec = latest_spec(app_id)
         tables = [t["name"] for t in spec["tables"]]
-        r.set("app:%s:pending" % app_id, len(tables))
+        r.set(f"app:{app_id}:pending", len(tables))
         for name in tables:
             enqueue(app_id, "screens", {"table": name})
     elif kind == "screens":
-        if r.decr("app:%s:pending" % app_id) == 0:
+        if r.decr(f"app:{app_id}:pending") == 0:
             finish_build(app_id)
     elif kind == "modify":
         finish_build(app_id)

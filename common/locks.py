@@ -55,7 +55,7 @@ class LockBusy(Exception):
 class Lease:
     def __init__(self, r: "redis.Redis", key: str, owner: str, fence: int, lease_ms: int) -> None:
         self.r, self.key, self.owner, self.fence, self.lease_ms = r, key, owner, fence, lease_ms
-        self.value = "%s:%d" % (owner, fence)
+        self.value = f"{owner}:{fence}"
 
     def renew(self) -> bool:
         """Extend the lease. False means it already expired and may belong to someone else."""
@@ -78,5 +78,5 @@ def acquire(r: "redis.Redis", key: str, owner: str, lease_ms: int = 30000,
             return Lease(r, key, owner, fence, lease_ms)
         if time.monotonic() >= deadline:
             holder: Optional[str] = r.get(key)
-            raise LockBusy("%s is held by %s" % (key, holder or "someone"))
+            raise LockBusy(f"{key} is held by {holder or 'someone'}")
         time.sleep(poll_s)

@@ -90,7 +90,7 @@ class FailoverTransport(httpx.BaseTransport):
                 if resp.status_code == 503 and resp.headers.get(ROLE_HEADER, "") != "primary":
                     resp.read()
                     resp.close()
-                    last_error = httpx.HTTPStatusError("spec store at %s is not the main" % base,
+                    last_error = httpx.HTTPStatusError(f"spec store at {base} is not the main",
                                                        request=request, response=resp)
                 else:
                     with self.lock:
@@ -101,7 +101,7 @@ class FailoverTransport(httpx.BaseTransport):
             tried += 1
             if tried % len(self.urls) == 0:
                 if time.monotonic() >= deadline:
-                    raise httpx.ConnectError("no spec store main found: %s" % last_error, request=request)
+                    raise httpx.ConnectError(f"no spec store main found: {last_error}", request=request)
                 time.sleep(0.5)
 
     def close(self) -> None:

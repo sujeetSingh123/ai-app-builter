@@ -189,7 +189,7 @@ class Worker:
                 time.sleep(2)
 
     def latest(self, app_id: str) -> Tuple[int, Optional[Dict[str, Any]]]:
-        resp = self.specs.get("%s/apps/%s/versions/latest" % (SPEC_STORE_URL, app_id))
+        resp = self.specs.get(f"{SPEC_STORE_URL}/apps/{app_id}/versions/latest")
         if resp.status_code == 404:
             return 0, None
         resp.raise_for_status()
@@ -204,9 +204,9 @@ class Worker:
             base_version, base = self.latest(app_id)
             spec = build(base)
             ci.check()  # do not save work for a task someone else now owns
-            resp = self.specs.post("%s/apps/%s/versions" % (SPEC_STORE_URL, app_id), json={
+            resp = self.specs.post(f"{SPEC_STORE_URL}/apps/{app_id}/versions", json={
                 "spec": spec, "base_version": base_version,
-                "author": "agent:%s" % WORKER_LABEL, "message": label,
+                "author": f"agent:{WORKER_LABEL}", "message": label,
                 "task_id": self.task_id, "lock_key": ci.lease.key, "fence": ci.lease.fence,
             })
             if resp.status_code == 200 and resp.json().get("duplicate"):
@@ -219,10 +219,10 @@ class Worker:
                 log.info("app %s: version conflict, re-reading and retrying", app_id)
                 continue
             if resp.status_code == 422:
-                raise TaskFailed("spec store rejected the spec: %s" % resp.json().get("detail"))
+                raise TaskFailed(f"spec store rejected the spec: {resp.json().get('detail')}")
             resp.raise_for_status()
             return resp.json()["version"]
-        raise TaskFailed("gave up after %d version conflicts" % SAVE_ATTEMPTS)
+        raise TaskFailed(f"gave up after {SAVE_ATTEMPTS} version conflicts")
 
     def ask(self, prompt: Tuple[str, str], tag: str, check: Callable[[Dict[str, Any]], Dict[str, Any]]):
         """Call the LLM and validate the answer, retrying with backoff."""
@@ -238,12 +238,17 @@ class Worker:
                 log.warning("%s attempt %d/%d failed: %s", tag, attempt, LLM_ATTEMPTS, last_error)
                 if attempt < LLM_ATTEMPTS:
                     time.sleep(2 ** attempt)
-        raise TaskFailed("no usable answer after %d attempts: %s" % (LLM_ATTEMPTS, last_error))
+        raise TaskFailed(f"no usable answer after {LLM_ATTEMPTS} attempts: {last_error}")
 
     # ------------------------------------------------------------ handlers
+    # Each do_* method below builds one (system, user) prompt, asks the LLM
+    # for it, validates the answer with a small `check` function, and saves
+    # the result. `check` is nested so it can see the table/payload it is
+    # validating against without needing its own parameter list.
 
     def do_tables(self, app_id: str, payload: Dict[str, Any], label: str) -> int:
         def check(answer: Dict[str, Any]) -> Dict[str, Any]:
+            """Turn the LLM's answer into a spec with no screens yet, and validate it."""
             spec = {"name": answer.get("name"), "description": answer.get("description", ""),
                     "tables": answer.get("tables"), "screens": []}
             validate_spec(spec)
@@ -256,9 +261,11 @@ class Worker:
         table = payload["table"]
         _, base = self.latest(app_id)
         if base is None or find_table(base, table) is None:
-            raise TaskFailed("table %r is not in the spec" % table)
+            raise TaskFailed(f"table {table!r} is not in the spec")
 
         def check(answer: Dict[str, Any]) -> Dict[str, Any]:
+            """Make sure the answer has exactly one list, one detail and one form
+            screen for `table`, and that they only reference real fields."""
             screens = answer.get("screens")
             if not isinstance(screens, list):
                 raise SpecError(["reply needs a 'screens' list"])
@@ -266,7 +273,7 @@ class Worker:
             for s in screens:
                 if isinstance(s, dict) and s.get("type") in ("list", "detail", "form"):
                     s["table"] = table
-                    s["id"] = "%s_%s" % (table, s["type"])
+                    s["id"] = f"{table}_{s['type']}"
                     by_type[s["type"]] = s
             if set(by_type) != {"list", "detail", "form"}:
                 raise SpecError(["reply needs one list, one detail and one form screen"])
@@ -276,9 +283,11 @@ class Worker:
                 raise SpecError(errors)
             return {"screens": screens}
 
-        new_screens = self.ask(screens_prompt(base, table), "screens:%s" % table, check)["screens"]
+        new_screens = self.ask(screens_prompt(base, table), f"screens:{table}", check)["screens"]
 
         def merge(latest: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+            """Drop this table's old screens (if any) from whatever is now the
+            latest spec, and add the freshly generated ones in their place."""
             spec = json.loads(json.dumps(latest))
             spec["screens"] = [s for s in spec.get("screens", []) if s.get("table") != table] + new_screens
             sort_screens(spec)
@@ -288,6 +297,7 @@ class Worker:
 
     def do_modify(self, app_id: str, payload: Dict[str, Any], label: str) -> int:
         def build(base: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+            """Ask the LLM to rewrite the whole spec per the user's change request."""
             if base is None:
                 raise TaskFailed("app has no spec to modify")
 
@@ -307,7 +317,7 @@ class Worker:
     def report(self, task_id: str, ok: bool, error: str = "") -> None:
         for attempt in range(10):
             try:
-                resp = self.http.post("%s/internal/tasks/%s/done" % (ORCHESTRATOR_URL, task_id),
+                resp = self.http.post(f"{ORCHESTRATOR_URL}/internal/tasks/{task_id}/done",
                                       json={"ok": ok, "error": error})
                 resp.raise_for_status()
                 return
@@ -318,7 +328,7 @@ class Worker:
 
     def handle(self, entry_id: str, fields: Dict[str, str]) -> None:
         task_id = fields["task_id"]
-        key = "task:%s" % task_id
+        key = f"task:{task_id}"
         task = self.r.hgetall(key)
         if not task:
             log.warning("stream entry %s points at unknown task %s; dropping", entry_id, task_id)
@@ -336,15 +346,15 @@ class Worker:
             log.info("task %s: taking over from %s (attempt %d): %s now runs \"%s\"",
                      task_id, name_of(self.r, previous), attempts, WORKER_LABEL, task.get("label", ""))
         if attempts > MAX_DELIVERIES:
-            self.report(task_id, False, "gave up after %d attempts; the workers running it kept stopping"
-                        % MAX_DELIVERIES)
+            self.report(task_id, False,
+                        f"gave up after {MAX_DELIVERIES} attempts; the workers running it kept stopping")
             self.r.xack(STREAM, GROUP, entry_id)
             return
 
         app_id, kind = task["app_id"], task["kind"]
         payload = json.loads(task["payload"])
         handler = {"tables": self.do_tables, "screens": self.do_screens, "modify": self.do_modify}[kind]
-        part = "screens:%s" % payload["table"] if kind == "screens" else kind
+        part = f"screens:{payload['table']}" if kind == "screens" else kind
         log.info("app %s: running %s task %s (\"%s\") on %s", app_id, kind, task_id, task["label"], WORKER_LABEL)
         self.task_id = task_id
         with CheckIn(self.r, entry_id, key) as ci:
@@ -353,7 +363,7 @@ class Worker:
                 try:
                     # Wait a little longer than one lease: if the holder died,
                     # its lease runs out within that time.
-                    ci.lease = acquire(self.r, "lock:app:%s:%s" % (app_id, part), CONSUMER,
+                    ci.lease = acquire(self.r, f"lock:app:{app_id}:{part}", CONSUMER,
                                        lease_ms=int(LOCK_LEASE_SECONDS * 1000),
                                        wait_s=LOCK_LEASE_SECONDS + 5)
                 except LockBusy as exc:
@@ -390,7 +400,7 @@ class Worker:
             if not fields:  # entry was trimmed from the stream
                 self.r.xack(STREAM, GROUP, entry_id)
                 continue
-            task_key = "task:%s" % fields.get("task_id", "")
+            task_key = f"task:{fields.get('task_id', '')}"
             try:
                 gone, what = self.r.hmget(task_key, "worker", "label")
             except redis.RedisError:

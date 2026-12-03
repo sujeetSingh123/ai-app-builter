@@ -70,7 +70,7 @@ def extract_json(text: str) -> Dict[str, Any]:
     try:
         value = json.loads(text[start:end + 1])
     except json.JSONDecodeError as exc:
-        raise LLMError("reply was not valid JSON: %s" % exc)
+        raise LLMError(f"reply was not valid JSON: {exc}")
     if not isinstance(value, dict):
         raise LLMError("reply was not a JSON object")
     return value
@@ -92,8 +92,8 @@ class LLM:
             path = fixture_path(system, user)
             if not os.path.exists(path):
                 raise ReplayMiss(
-                    "no saved answer for this %s prompt (%s). Run the worker with "
-                    "LLM_MODE=record once to save one." % (tag or "LLM", os.path.basename(path))
+                    f"no saved answer for this {tag or 'LLM'} prompt ({os.path.basename(path)}). "
+                    "Run the worker with LLM_MODE=record once to save one."
                 )
             if REPLAY_DELAY > 0:
                 time.sleep(REPLAY_DELAY)
@@ -119,13 +119,13 @@ class LLM:
             ) as stream:
                 message = stream.get_final_message()
         except anthropic.RateLimitError as exc:
-            raise LLMError("rate limited: %s" % exc)
+            raise LLMError(f"rate limited: {exc}")
         except anthropic.APIStatusError as exc:
             if exc.status_code >= 500:
-                raise LLMError("Claude API error %d" % exc.status_code)
+                raise LLMError(f"Claude API error {exc.status_code}")
             raise  # 4xx other than 429: a bug in the request, not worth retrying
         except anthropic.APIConnectionError as exc:
-            raise LLMError("could not reach the Claude API: %s" % exc)
+            raise LLMError(f"could not reach the Claude API: {exc}")
 
         if message.stop_reason == "refusal":
             raise PermanentLLMError("Claude declined the request")

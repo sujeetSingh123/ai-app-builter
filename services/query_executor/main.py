@@ -216,8 +216,8 @@ def provision(body: ProvisionBody):
                 have = existing.get((table["name"], field["name"]))
                 if have is not None:
                     if have != data_type:
-                        raise HTTPException(409, "%s.%s is already a %s column and cannot become %s"
-                                            % (table["name"], field["name"], have, field["type"]))
+                        raise HTTPException(409, f"{table['name']}.{field['name']} is already a {have}"
+                                            f" column and cannot become {field['type']}")
                     continue
                 column = sql.SQL("{} " + ddl).format(sql.Identifier(field["name"]))
                 if field["type"] == "reference":
@@ -234,7 +234,7 @@ def provision(body: ProvisionBody):
 def load_table(app_id: str, table_name: str, user: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Check ownership and return (schema, table definition from the approved spec)."""
     schema = schema_name(app_id)
-    resp = http.get("%s/apps/%s" % (SPEC_STORE_URL, app_id))
+    resp = http.get(f"{SPEC_STORE_URL}/apps/{app_id}")
     if resp.status_code == 404:
         raise HTTPException(404, "no such app")
     resp.raise_for_status()
@@ -243,7 +243,7 @@ def load_table(app_id: str, table_name: str, user: Dict[str, Any]) -> Tuple[str,
         raise HTTPException(404, "no such app")
     if not meta["approved_version"]:
         raise HTTPException(409, "app tables have not been approved yet")
-    resp = http.get("%s/apps/%s/versions/%d" % (SPEC_STORE_URL, app_id, meta["approved_version"]))
+    resp = http.get(f"{SPEC_STORE_URL}/apps/{app_id}/versions/{meta['approved_version']}")
     resp.raise_for_status()
     table = find_table(resp.json()["spec"], table_name)
     if table is None:
@@ -266,7 +266,7 @@ def coerce(field: Dict[str, Any], value: Any) -> Any:
         return value
     if ftype == "choice":
         if value not in field["options"]:
-            raise ValueError("must be one of %s" % ", ".join(field["options"]))
+            raise ValueError(f"must be one of {', '.join(field['options'])}")
         return value
     if ftype in ("integer", "reference"):
         if isinstance(value, bool):
@@ -315,7 +315,7 @@ def clean_record(table: Dict[str, Any], data: Dict[str, Any], partial: bool) -> 
         try:
             values[name] = coerce(field, data.get(name))
         except ValueError as exc:
-            errors[name] = "%s %s" % (field["label"], exc)
+            errors[name] = f"{field['label']} {exc}"
     if errors:
         raise HTTPException(422, {"field_errors": errors})
     return values

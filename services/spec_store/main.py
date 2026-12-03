@@ -92,7 +92,7 @@ for _item in os.environ.get("SPEC_STORE_NODES", "").split(","):
 NODE_ID = os.environ.get("SPEC_STORE_ID") or socket.gethostname()
 REPLICATED = len(NODES) >= 2
 if REPLICATED and NODE_ID not in NODES:
-    raise SystemExit("SPEC_STORE_ID %r is not in SPEC_STORE_NODES %s" % (NODE_ID, list(NODES)))
+    raise SystemExit(f"SPEC_STORE_ID {NODE_ID!r} is not in SPEC_STORE_NODES {list(NODES)}")
 PEER_ID = next((n for n in NODES if n != NODE_ID), "")
 PEER_URL = NODES.get(PEER_ID, "")
 
@@ -226,7 +226,7 @@ class Node:
 
     @property
     def lease_value(self) -> str:
-        return "%s:%d" % (NODE_ID, self.epoch)
+        return f"{NODE_ID}:{self.epoch}"
 
     def serving(self) -> bool:
         """True if this node may answer clients right now."""
@@ -264,7 +264,7 @@ class Node:
                 with self.lock:
                     self.renewed_at = sent
             else:
-                self.step_down("lease lost to %s" % (self.r.get(K_PRIMARY) or "nobody"))
+                self.step_down(f"lease lost to {self.r.get(K_PRIMARY) or 'nobody'}")
             return
         allow_first = "1" if self.may_bootstrap() else "0"
         sent = time.monotonic()
@@ -307,7 +307,7 @@ class Node:
             if not self.serving():
                 return
             conn = db()
-            snap = {t: [dict(r) for r in conn.execute("SELECT * FROM %s" % t)] for t in TABLES}
+            snap = {t: [dict(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in TABLES}
             resp = self.peer.post("/replication/snapshot",
                                   json={"epoch": self.epoch, "source": NODE_ID, "tables": snap},
                                   timeout=30)
@@ -338,7 +338,7 @@ class Node:
                 if resp.status_code == 409:
                     self.step_down("backup has seen a newer epoch")
                     raise not_main()
-                why = "HTTP %d" % resp.status_code
+                why = f"HTTP {resp.status_code}"
             except httpx.HTTPError as exc:
                 why = str(exc) or type(exc).__name__
             log.warning("backup %s unreachable (%s); continuing without it until it resyncs", PEER_ID, why)
@@ -386,7 +386,7 @@ def get_meta(key: str, default: str = "0") -> str:
 
 def row_count() -> int:
     conn = db()
-    return sum(conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in ("apps", "versions"))
+    return sum(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("apps", "versions"))
 
 
 def rows(sql_text: str, params: Tuple) -> List[Dict[str, Any]]:
@@ -449,7 +449,7 @@ def startup() -> None:
     conn = db()
     conn.executescript(SCHEMA)
     for table, column, ddl in MIGRATIONS:
-        if column not in [r["name"] for r in conn.execute("PRAGMA table_info(%s)" % table)]:
+        if column not in [r["name"] for r in conn.execute(f"PRAGMA table_info({table})")]:
             conn.execute(ddl)
     conn.execute(TASK_INDEX)
     if REPLICATED:
@@ -472,7 +472,7 @@ def health():
 def replication_status(app_id: Optional[str] = None):
     """This node's role and data, readable on either node (for tests and demos)."""
     conn = db()
-    counts = {t: conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in TABLES}
+    counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in TABLES}
     out = {"node": NODE_ID, "role": node.role, "serving": node.serving(), "epoch": node.epoch,
            "max_epoch_seen": int(get_meta("max_epoch")), "peer": PEER_ID,
            "peer_in_sync": node.peer_in_sync if node.role == "primary" else None,
@@ -497,7 +497,7 @@ def check_epoch(epoch: int, source: str) -> None:
             log.warning("refused rows from %s with old epoch %d (seen %d)", source, epoch, seen)
             raise HTTPException(409, {"stale_epoch": epoch, "seen": max(seen, node.epoch)})
         if node.role == "primary":
-            node.step_down("a main with newer epoch %d exists" % epoch)
+            node.step_down(f"a main with newer epoch {epoch} exists")
         if epoch > seen:
             set_meta("max_epoch", epoch)
 
@@ -507,11 +507,12 @@ def upsert(conn: sqlite3.Connection, tables: Dict[str, List[Dict[str, Any]]]) ->
     for table, items in tables.items():
         cols = TABLES.get(table)
         if cols is None:
-            raise HTTPException(400, "unknown table %s" % table)
+            raise HTTPException(400, f"unknown table {table}")
         for item in items:
             names = [c for c in cols if c in item]
-            conn.execute("INSERT OR REPLACE INTO %s (%s) VALUES (%s)"
-                         % (table, ", ".join(names), ", ".join("?" * len(names))),
+            column_list = ", ".join(names)
+            placeholders = ", ".join("?" * len(names))
+            conn.execute(f"INSERT OR REPLACE INTO {table} ({column_list}) VALUES ({placeholders})",
                          [item[c] for c in names])
             n += 1
     return n
@@ -538,7 +539,7 @@ def replication_snapshot(body: Replicated):
     conn.execute("BEGIN IMMEDIATE")
     try:
         for table in ("fences", "versions", "apps"):
-            conn.execute("DELETE FROM %s" % table)
+            conn.execute(f"DELETE FROM {table}")
         n = upsert(conn, {t: body.tables.get(t, []) for t in ("apps", "versions", "fences")})
         conn.execute("COMMIT")
     except BaseException:
@@ -602,10 +603,10 @@ def patch_app(app_id: str, body: AppPatch):
     if not changes:
         return app_row(app_id)
     changes["updated_at"] = time.time()
-    cols = ", ".join("%s = ?" % k for k in changes)  # keys come from the pydantic model only
+    assignments = ", ".join(f"{k} = ?" for k in changes)  # keys come from the pydantic model only
     with write_txn() as conn:
         app_row(app_id)
-        conn.execute("UPDATE apps SET %s WHERE id = ?" % cols, (*changes.values(), app_id))
+        conn.execute(f"UPDATE apps SET {assignments} WHERE id = ?", (*changes.values(), app_id))
         node.replicate({"apps": rows("SELECT * FROM apps WHERE id = ?", (app_id,))})
     return app_row(app_id)
 
