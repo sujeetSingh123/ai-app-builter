@@ -3,7 +3,7 @@
 #### Steps to run the applications
 
 1. Clone the repositories
-2. Create .env and copy environment variables from env.environment
+2. Create .env and copy environment variables from env.example
 4. Run the application from docker compose
 ```
  docker compose up  --scale worker=3
