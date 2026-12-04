@@ -1,6 +1,6 @@
-##AI-Built App Builder
+## AI-Built App Builder
 
-#### Steps to run the applications
+#### Steps to run the application
 
 1. Clone the repositories
 2. Create .env and copy environment variables from env.example
@@ -17,7 +17,7 @@ View Worker Status
 docker ps --filter name=worker --format 'table {{.ID}}\t{{.Names}}\t{{.Status}}'
 ```
 
-View Live logs from of workers containers tasks status
+View Live logs of workers containers tasks status
 
 ```
 docker compose logs -f --since 0s worker | grep --line-buffered -E "running|locked|claimed|taking over|saved version|taken over|belongs to"
